@@ -1,0 +1,653 @@
+---
+title: "AI Attitudes"
+author: 
+date: '11/2026'
+output: 
+  html_document: 
+    toc: true
+    number_sections: true
+---
+  
+# Setting up
+
+```{r setup, results='hide', message=FALSE, warning=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+### Loading libraries
+
+```{r libraries, results='hide', message=FALSE, warning=FALSE}
+library(tidyverse)
+library(haven)
+library(lavaan)
+library(semTools)
+library(patchwork)
+library(janitor)
+library(naniar)
+library(broom)
+library(dplyr)
+library(coefplot)
+library(grid)
+library(stringr)
+library(ggplot2)
+library(tidyr)
+library(broom)
+library(pscl)
+```
+
+### Loading data
+
+```{r load data, results='hide', message=FALSE, warning=FALSE}
+# wave data
+data_wave4 <- haven::read_sav("")
+data_wave5 <- haven::read_sav("")
+
+# LISS data
+personality_wave17 <- haven::read_sav("")
+politics_values_wave18 <- haven::read_sav("")
+politics_values_wave18 <- politics_values_wave18 %>% 
+  select(nomem_encr,cv26r013, cv26r021, cv26r025, cv26r101)
+```
+
+# Across waves descriptives with significance tests GAIA items
+
+```{r across waves descriptives with significance tests, results='hide', message=FALSE, warning=FALSE}
+
+# prepare wave 4 data
+data_wave4_gaia <- data_wave4 %>% 
+  select(nomem_encr, contains("gaia", ignore.case = TRUE))
+
+# prepare wave 5 data
+data_wave5_gaia <- data_wave5 %>% 
+  select(nomem_encr, contains("gaia", ignore.case = TRUE))
+
+# Combine datasets and select target variables
+combined_gaia <- bind_rows(
+  data_wave4_gaia %>% mutate(Wave = "Wave 4"),
+  data_wave5_gaia %>% mutate(Wave = "Wave 5")
+) %>%
+  select(nomem_encr, Wave, matches("^GAIA([1-9]|1[0-2])$", ignore.case = TRUE))
+
+# Assessing sample size, attrition, missing wave data
+# Extract unique IDs for each wave
+ids_w4 <- combined_gaia %>% filter(Wave == "Wave 4") %>% pull(nomem_encr) %>% unique()
+ids_w5 <- combined_gaia %>% filter(Wave == "Wave 5") %>% pull(nomem_encr) %>% unique()
+
+# Appeared in Wave 4, but NOT in Wave 5 
+only_wave4 <- setdiff(ids_w4, ids_w5)
+# Appeared in Wave 5, but NOT in Wave 4 
+only_wave5 <- setdiff(ids_w5, ids_w4)
+# Appeared in both waves 
+both_waves <- intersect(ids_w4, ids_w5)
+
+# Reshape and calculate mean per item per wave
+gaia_trends <- combined_gaia %>%
+  pivot_longer(
+    cols = -Wave, 
+    names_to = "Variable", 
+    values_to = "Value"
+  ) %>%
+  # Ensure variables follow natural numeric order (1-12)
+  mutate(Variable = factor(Variable, levels = paste0("GAIA", 1:12))) %>%
+  group_by(Wave, Variable) %>%
+  summarise(
+    Mean_Value = mean(Value, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# Reshape data into wide paired format per subject (ID column 'nomem_encr')
+p_vals <- bind_rows(
+  data_wave4_gaia %>% select(nomem_encr, matches("^GAIA([1-9]|1[0-2])$")) %>% mutate(Wave = "Wave4"),
+  data_wave5_gaia %>% select(nomem_encr, matches("^GAIA([1-9]|1[0-2])$")) %>% mutate(Wave = "Wave5")
+) %>%
+  pivot_longer(cols = starts_with("GAIA"), names_to = "Variable", values_to = "Value") %>%
+  pivot_wider(names_from = Wave, values_from = Value) %>%
+  group_by(Variable) %>%
+  summarise(
+    p_val = t.test(Wave4, Wave5, paired = TRUE)$p.value,
+    .groups = "drop"
+  ) %>%
+  # Adjust for multiple comparisons across all 12 tests
+  mutate(
+    p_adj = p.adjust(p_val, method = "fdr"), 
+    stars = case_when(
+      p_adj < 0.001 ~ "***",
+      p_adj < 0.01  ~ "**",
+      p_adj < 0.05  ~ "*",
+      TRUE          ~ "ns"
+    ),
+    Variable = factor(Variable, levels = paste0("GAIA", 1:12))
+  )
+
+# Merge Significance Stars into gaia_trends
+# Append these significance indicators back to plot dataset so they display directly on Wave 5's data points
+gaia_trends_sig <- gaia_trends %>%
+  left_join(p_vals, by = "Variable") %>%
+  mutate(
+    # Create a label combining mean and significance indicator for Wave 5
+    label_text = if_else(
+      Wave == "Wave 5", 
+      paste0(round(Mean_Value, 2), " ", stars), 
+      as.character(round(Mean_Value, 2))
+    )
+  )
+
+# Render Plot with Significance Stars
+plot_gaia_1_6_sig <- gaia_trends_sig %>%
+  filter(Variable %in% paste0("GAIA", 1:6)) %>%
+  ggplot(aes(x = Wave, y = Mean_Value, color = Variable, group = Variable)) +
+  geom_line(linewidth = 1.2, alpha = 0.8) +
+  geom_point(size = 3) +
+  geom_text(
+    aes(label = label_text), 
+    vjust = -1, 
+    show.legend = FALSE,
+    size = 3.5,
+    fontface = "bold"
+  ) +
+  scale_y_continuous(expand = expansion(mult = c(0.1, 0.18))) +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Development of GAIA Items (GAIA1 to GAIA6)",
+    subtitle = "Mean scores (* p < .05, ** p < .01, *** p < .001, FDR-adjusted)",
+    x = NULL,
+    y = "Mean Score",
+    color = "Item"
+  )
+
+print(plot_gaia_1_6_sig)
+
+```
+
+# Prepare data for regression models
+
+```{r prepare data for regression models, results='hide', message=FALSE, warning=FALSE}
+
+# Job seeker variable capturing period from one year before data collection wave 4 (i.e., October 2024) until shortly before wave 5 data collection (April 2026).
+# Define dataset file paths 
+file_paths <- c(
+  "LISS data/avars_202410_EN_1.0p/avars_202410_EN_1.0p.sav",
+  "LISS data/avars_202603_EN_1.0p/avars_202603_EN_1.0p.sav",
+  "LISS data/avars_202602_EN_1.0p/avars_202602_EN_1.0p.sav",
+  "LISS data/avars_202601_EN_1.0p/avars_202601_EN_1.0p.sav",
+  "LISS data/avars_202512_EN_1.0p/avars_202512_EN_1.0p.sav",
+  "LISS data/avars_202511_EN_1.0p/avars_202511_EN_1.0p.sav",
+  "LISS data/avars_202510_EN_1.0p/avars_202510_EN_1.0p.sav",
+  "LISS data/avars_202509_EN_1.0p/avars_202509_EN_1.0p.sav",
+  "LISS data/avars_202508_EN_1.0p/avars_202508_EN_1.0p.sav",
+  "LISS data/avars_202507_EN_1.0p/avars_202507_EN_1.0p.sav",
+  "LISS data/avars_202506_EN_1.0p/avars_202506_EN_1.0p.sav",
+  "LISS data/avars_202505_EN_1.0p/avars_202505_EN_1.0p.sav",
+  "LISS data/avars_202504_EN_1.0p/avars_202504_EN_1.0p.sav",
+  "LISS data/avars_202503_EN_1.0p/avars_202503_EN_1.0p.sav",
+  "LISS data/avars_202502_EN_1.0p/avars_202502_EN_1.0p.sav",
+  "LISS data/avars_202501_EN_1.0p/avars_202501_EN_1.0p.sav",
+  "LISS data/avars_202412_EN_1.0p/avars_202412_EN_1.0p.sav",
+  "LISS data/avars_202411_EN_1.0p/avars_202411_EN_1.0p.sav"
+)
+
+# Set respondent ID variable
+id_var <- "nomem_encr" 
+
+# Load only the ID and belbezig columns from all datasets and row-bind them
+combined_data <- map_dfr(file_paths, function(path) {
+  read_sav(path, col_select = c(all_of(id_var), "belbezig"))
+})
+
+# Create indicator (1 = coded 4 or 5 in any file; 0 = never)
+respondent_flag <- combined_data %>%
+  group_by(across(all_of(id_var))) %>%
+  summarise(
+    dummy_job_seeker_oct2024_march2026 = as.numeric(any(belbezig %in% c(4, 5), na.rm = TRUE)),
+    .groups = "drop"
+  )
+
+# Merge this indicator into main dataset
+data_wave4 <- data_wave4 %>%
+  left_join(respondent_flag, by = "nomem_encr")
+
+
+
+# Big five / Personality
+# Reverse-code negative items (6 - x for 1-5 scale) and compute composite scores
+personality_wave17_composites <- personality_wave17 %>%
+  mutate(
+    # Extraversion reverse items
+    cp25q025_r = 6 - cp25q025,
+    cp25q035_r = 6 - cp25q035,
+    cp25q045_r = 6 - cp25q045,
+    cp25q055_r = 6 - cp25q055,
+    cp25q065_r = 6 - cp25q065,
+    
+    # Agreeableness reverse items
+    cp25q021_r = 6 - cp25q021,
+    cp25q031_r = 6 - cp25q031,
+    cp25q041_r = 6 - cp25q041,
+    cp25q051_r = 6 - cp25q051,
+    
+    # Conscientiousness reverse items
+    cp25q027_r = 6 - cp25q027,
+    cp25q037_r = 6 - cp25q037,
+    cp25q047_r = 6 - cp25q047,
+    cp25q057_r = 6 - cp25q057,
+    
+    # Neuroticism reverse items
+    cp25q028_r = 6 - cp25q028,
+    cp25q038_r = 6 - cp25q038,
+    
+    # Openness reverse items
+    cp25q029_r = 6 - cp25q029,
+    cp25q039_r = 6 - cp25q039,
+    cp25q049_r = 6 - cp25q049
+  ) %>%
+  rowwise() %>%
+  mutate(
+    extraversion = mean(c(cp25q020, cp25q030, cp25q040, cp25q050, cp25q060,
+                          cp25q025_r, cp25q035_r, cp25q045_r, cp25q055_r, cp25q065_r), na.rm = TRUE),
+    
+    agreeableness = mean(c(cp25q026, cp25q036, cp25q046, cp25q056, cp25q061, cp25q066,
+                           cp25q021_r, cp25q031_r, cp25q041_r, cp25q051_r), na.rm = TRUE),
+    
+    conscientiousness = mean(c(cp25q022, cp25q032, cp25q042, cp25q052, cp25q062, cp25q067,
+                               cp25q027_r, cp25q037_r, cp25q047_r, cp25q057_r), na.rm = TRUE),
+    
+    neuroticism = mean(c(cp25q023, cp25q033, cp25q043, cp25q048,
+                         cp25q053, cp25q058, cp25q063, cp25q068,
+                         cp25q028_r, cp25q038_r), na.rm = TRUE),
+    
+    openness = mean(c(cp25q024, cp25q034, cp25q044, cp25q054, cp25q059, cp25q064, cp25q069,
+                       cp25q029_r, cp25q039_r, cp25q049_r), na.rm = TRUE)
+  ) %>%
+  ungroup() %>%
+  select(nomem_encr, extraversion, agreeableness, conscientiousness, neuroticism, openness,
+         matches("^cp25q\\d+(_r)?$") 
+    )
+
+
+
+
+# Combine Wave 4 and 5 Datasets 
+combined_wave4_wave5 <- bind_rows(
+  data_wave4 %>% mutate(Wave = "w4"),
+  data_wave5 %>% mutate(Wave = "w5")
+)
+
+# Reshape to Wide Format & Construct Analysis Variables 
+wide_combined_wave4_wave5 <- combined_wave4_wave5 %>%
+  select(
+    nomem_encr, Wave, 
+    geslacht, leeftijd, oplcat, brutohh_f, belbezig, dummy_job_seeker_oct2024_march2026,
+    matches("^GAIA(1[0-2]|[1-9])$"),
+    matches("^LIT_AI_KNW[1-6]$"),
+    AEA1, AEA2, AEA3, AEA4, AEA5, AEA6, AEA7, 
+    val_privacy         = ADSV1, 
+    val_user_friendly   = ADSV2, 
+    val_polit_neutral   = ADSV3, 
+    val_choice_info     = ADSV4, 
+    val_non_discrim     = ADSV5,
+    val_accessibility   = ADSV6,
+    val_transparency    = ADSV7, 
+    val_human_oversight = ADSV8 
+  ) %>%
+  # Pivot items side-by-side by Wave
+  pivot_wider(
+    id_cols     = nomem_encr,
+    names_from  = Wave,
+    values_from = c(geslacht, leeftijd, oplcat, brutohh_f, belbezig, dummy_job_seeker_oct2024_march2026,     
+                    matches("^GAIA(1[0-2]|[1-9])$"), 
+                    matches("^LIT_AI_KNW[1-6]$"),
+                    matches("^AEA[1-7]$"),
+                    starts_with("val_")),
+    names_glue  = "{.value}_{Wave}"
+  ) %>%
+  # Compute Composite Scores, Education/Employment Dummies, and Delta Scores
+  mutate(
+    # GAIA Composites (Wave 4 & 5)
+    GAIA_avg_w4 = rowMeans(pick(matches("^GAIA(1[0-2]|[1-9])_w4$")), na.rm = TRUE),
+    GAIA_avg_w5 = rowMeans(pick(matches("^GAIA(1[0-2]|[1-9])_w5$")), na.rm = TRUE),
+    
+    # Anti-establishment Attitudes Composite (Wave 4)
+    anti_estab_composite_w4 = rowMeans(pick(AEA1_w4, AEA2_w4, AEA3_w4, AEA4_w4, AEA5_w4, AEA6_w4, AEA7_w4), na.rm = FALSE),
+    
+    # AI Knowledge Composites (Wave 4 & 5)
+    LIT_AI_KNW_composite_w4 = rowMeans(pick(matches("^LIT_AI_KNW[1-6]_w4$")), na.rm = TRUE),
+    LIT_AI_KNW_composite_w5 = rowMeans(pick(matches("^LIT_AI_KNW[1-6]_w5$")), na.rm = TRUE),
+    
+    # Education Dummy (Wave 4)
+    university_w4   = if_else(oplcat_w4 %in% c(5, 6), 1, 0),
+    
+    # Woman Dummy (Wave 4)
+    woman_w4 = if_else(geslacht_w4 == 2, 1, 0),
+    woman_w4 = if_else(geslacht_w4 == 3, NA, woman_w4),
+    
+    # Employment Dummies (Wave 4)
+    dummy_student_w4    = if_else(belbezig_w4 == 7, 1, 0),
+    dummy_freelancer_w4 = if_else(belbezig_w4 == 3, 1, 0),
+    
+    # GAIA and Knowledge Delta Scores (Wave 5 - Wave 4)
+    delta_GAIA           = GAIA_avg_w5 - GAIA_avg_w4,
+    lit_ai_knw_delta     = LIT_AI_KNW_composite_w5 - LIT_AI_KNW_composite_w4,
+    
+    # ADSV Value Deltas (Wave 5 - Wave 4)
+    delta_val_privacy         = val_privacy_w5 - val_privacy_w4,
+    delta_val_user_friendly   = val_user_friendly_w5 - val_user_friendly_w4,
+    delta_val_polit_neutral   = val_polit_neutral_w5 - val_polit_neutral_w4,
+    delta_val_choice_info     = val_choice_info_w5 - val_choice_info_w4,
+    delta_val_non_discrim     = val_non_discrim_w5 - val_non_discrim_w4,
+    delta_val_accessibility   = val_accessibility_w5 - val_accessibility_w4,
+    delta_val_transparency    = val_transparency_w5 - val_transparency_w4,
+    delta_val_human_oversight = val_human_oversight_w5 - val_human_oversight_w4
+  ) %>%
+  
+# Merge in Big Five Dataset 
+  left_join(personality_wave17_composites, by = "nomem_encr") %>%
+
+# Merge in Politics and Values Items
+  left_join(politics_values_wave18, by = "nomem_encr") %>%
+      rename(
+          trust_govt  = cv26r013,
+          trust_media = cv26r021,
+          trust_science = cv26r025,
+          left_right = cv26r101
+            )
+
+```
+
+# Two wave panel data models
+
+```{r Two wave panel data models, results='hide', message=FALSE, warning=FALSE}
+
+# Lagged Dependent Variable (LDV) Model with only static (w4) predictors
+model_ldv_gaia_static <- lm(
+  GAIA_avg_w5 ~ GAIA_avg_w4 +                    
+                LIT_AI_KNW_composite_w4 +                 
+                woman_w4 + leeftijd_w4 +       
+                university_w4 + brutohh_f_w4 +
+               dummy_job_seeker_oct2024_march2026_w4+
+               dummy_student_w4+
+               dummy_freelancer_w4+
+               val_privacy_w4+        
+               val_user_friendly_w4+  
+               val_polit_neutral_w4+  
+               val_choice_info_w4+    
+               val_non_discrim_w4+    
+               val_accessibility_w4+  
+               val_transparency_w4+   
+               val_human_oversight_w4+
+               extraversion+ 
+               agreeableness+ 
+               conscientiousness+                     
+               neuroticism+ 
+               openness+
+               trust_govt+
+               trust_media+
+               trust_science+
+               left_right+
+               anti_estab_composite_w4,
+  data = wide_combined_wave4_wave5
+)
+
+# View model results
+summary(model_ldv_gaia_static)
+
+# FD model with only static (w4) predictors
+model_fd_gaia_static <- lm(
+  delta_GAIA ~  LIT_AI_KNW_composite_w4 +                  
+                woman_w4 + leeftijd_w4 +         
+                university_w4 + brutohh_f_w4 +
+               dummy_job_seeker_oct2024_march2026_w4+
+               dummy_student_w4+
+               dummy_freelancer_w4+
+               val_privacy_w4+        
+               val_user_friendly_w4+  
+               val_polit_neutral_w4+  
+               val_choice_info_w4+    
+               val_non_discrim_w4+    
+               val_accessibility_w4+  
+               val_transparency_w4+   
+               val_human_oversight_w4+
+               extraversion+ 
+               agreeableness+ 
+               conscientiousness+                     
+               neuroticism+ 
+               openness+
+               trust_govt+
+               trust_media+
+               trust_science+
+               left_right+
+               anti_estab_composite_w4,
+  data = wide_combined_wave4_wave5
+)
+
+# View model results
+summary(model_fd_gaia_static)
+
+# Lagged Dependent Variable (LDV) Model static and dynamic predictors
+model_ldv_gaia_dynamic <- lm(
+  GAIA_avg_w5 ~ GAIA_avg_w4 +                       
+                lit_ai_knw_delta +                  
+                woman_w4 + leeftijd_w4 +        
+                university_w4 + brutohh_f_w4 +
+               dummy_job_seeker_oct2024_march2026_w4+
+               dummy_student_w4+
+               dummy_freelancer_w4+
+               delta_val_privacy+        
+               delta_val_user_friendly+  
+               delta_val_polit_neutral+  
+               delta_val_choice_info+    
+               delta_val_non_discrim+    
+               delta_val_accessibility+  
+               delta_val_transparency+   
+               delta_val_human_oversight+
+               extraversion+ 
+               agreeableness+ 
+               conscientiousness+                     
+               neuroticism+ 
+               openness+
+               trust_govt+
+               trust_media+
+               trust_science+
+               left_right+
+               anti_estab_composite_w4,
+  data = wide_combined_wave4_wave5
+)
+
+# View model results
+summary(model_ldv_gaia_dynamic)
+
+# FD model static and dynamic predictors
+model_fd_gaia_dynamic <- lm(
+  delta_GAIA ~ lit_ai_knw_delta +                     
+               woman_w4 + leeftijd_w4 +              
+               university_w4 + brutohh_f_w4 +
+               dummy_job_seeker_oct2024_march2026_w4+
+               dummy_student_w4+
+               dummy_freelancer_w4+
+               delta_val_privacy+        
+               delta_val_user_friendly+  
+               delta_val_polit_neutral+  
+               delta_val_choice_info+    
+               delta_val_non_discrim+    
+               delta_val_accessibility+  
+               delta_val_transparency+   
+               delta_val_human_oversight+ 
+               extraversion+ 
+               agreeableness+ 
+               conscientiousness+                     
+               neuroticism+ 
+               openness+
+               trust_govt+
+               trust_media+
+               trust_science+
+               left_right+
+               anti_estab_composite_w4,
+  data = wide_combined_wave4_wave5
+)
+
+# View model results
+summary(model_fd_gaia_dynamic)
+
+```
+
+# Accounting for measurement error: SEM model
+
+```{r SEM model, results='hide', message=FALSE, warning=FALSE}
+
+# SEM model specification
+sem_latent_ldv_syntax <- '
+  # =========================================================================
+  #  MEASUREMENT MODEL (LATENT CONSTRUCTS)
+  # =========================================================================
+  
+  # Outcome: GAIA Scores (Wave 4 & Wave 5)
+  GAIA_w4 =~ GAIA1_w4 + GAIA2_w4 + GAIA3_w4 + GAIA4_w4 + GAIA5_w4 + GAIA6_w4
+  GAIA_w5 =~ GAIA1_w5 + GAIA2_w5 + GAIA3_w5 + GAIA4_w5 + GAIA5_w5 + GAIA6_w5
+
+  # AI Knowledge (Wave 4)
+  KNW_w4 =~ LIT_AI_KNW1_w4 + LIT_AI_KNW2_w4 + LIT_AI_KNW3_w4 + 
+            LIT_AI_KNW4_w4 + LIT_AI_KNW5_w4 + LIT_AI_KNW6_w4
+
+  # Anti-Establishment Attitudes (Wave 4)
+  AEA_w4 =~ AEA1_w4 + AEA2_w4 + AEA3_w4 + AEA4_w4 + AEA5_w4 + AEA6_w4 + AEA7_w4
+
+  # Big Five Personality Dimensions 
+  EXT =~ cp25q020 + cp25q030 + cp25q040 + cp25q050 + cp25q060 + 
+            cp25q025_r + cp25q035_r + cp25q045_r + cp25q055_r + cp25q065_r
+
+  AGR =~ cp25q026 + cp25q036 + cp25q046 + cp25q056 + cp25q061 + cp25q066 + 
+            cp25q021_r + cp25q031_r + cp25q041_r + cp25q051_r
+
+  CON =~ cp25q022 + cp25q032 + cp25q042 + cp25q052 + cp25q062 + cp25q067 + 
+            cp25q027_r + cp25q037_r + cp25q047_r + cp25q057_r
+
+  NEU =~ cp25q023 + cp25q033 + cp25q043 + cp25q048 + cp25q053 + cp25q058 + 
+            cp25q063 + cp25q068 + cp25q028_r + cp25q038_r
+
+  OPE =~ cp25q024 + cp25q034 + cp25q044 + cp25q054 + cp25q059 + cp25q064 +     cp25q069 + cp25q029_r + cp25q039_r + cp25q049_r
+
+  # =========================================================================
+  #  AUTOCORRELATED UNIQUE ERRORS (INDICATOR RESIDUAL COVARIANCES ACROSS WAVES)
+  # =========================================================================
+  GAIA1_w4 ~~ GAIA1_w5
+  GAIA2_w4 ~~ GAIA2_w5
+  GAIA3_w4 ~~ GAIA3_w5
+  GAIA4_w4 ~~ GAIA4_w5
+  GAIA5_w4 ~~ GAIA5_w5
+  GAIA6_w4 ~~ GAIA6_w5
+
+  # =========================================================================
+  # STRUCTURAL REGRESSION EQUATION
+  # =========================================================================
+  GAIA_w5 ~ 
+    # Autoregressive Lagged DV 
+    GAIA_w4 + 
+    
+    # Latent Predictors (W4)
+    KNW_w4 + 
+    AEA_w4 + 
+    EXT + AGR + CON + NEU + OPE +
+    
+    # Observed Baseline Predictors (Single-item values, trust, demographics)
+    val_privacy_w4 + val_user_friendly_w4 + val_polit_neutral_w4 + 
+    val_choice_info_w4 + val_non_discrim_w4 + val_accessibility_w4 + 
+    val_transparency_w4 + val_human_oversight_w4 + 
+    trust_govt + trust_media + trust_science + left_right +
+    woman_w4 + leeftijd_w4 + university_w4 + brutohh_f_w4 + 
+    dummy_job_seeker_oct2024_march2026_w4 + dummy_student_w4 + dummy_freelancer_w4
+'
+
+# Fit SEM model using FIML for missing data
+fit_sem_latent <- sem(
+  model = sem_latent_ldv_syntax,
+  data = wide_combined_wave4_wave5,
+  missing = "fiml",
+  std.lv = FALSE 
+)
+
+# View model results
+summary(fit_sem_latent, fit.measures = TRUE, rsquare = TRUE)
+
+```
+
+# Local fit testing
+
+```{r local fit testing}
+
+# get misspecifications
+mis <- miPowerFit(
+  fit_sem_latent,
+  alpha   = 0.05,   # all of these are the Jrule and miPowerFit default values, just noted here for documentation
+  power   = 0.80,   # corresponds to beta = .20 (1 - 0.80)
+  stdLoad = 0.40,   # delta1: factor loadings
+  stdBeta = 0.10,   # delta2: causal / structural paths
+  cor     = 0.10    # delta3: residual & factor correlations
+)
+
+# inspect misspecifications, i.e. column decision.pow "EPC:NM" or "NM"
+mis_filtered <- mis %>% 
+  filter(if_all(12, ~ . %in% c("M", "EPC:M")))
+
+mis_filtered
+
+# Total tested parameters in miPowerFit
+nrow(mis)
+
+# Total flagged parameters in miPowerFit
+nrow(mis_filtered)
+
+```
+
+# Shifter Models 
+
+```{r Shifter Models, results='hide', message=FALSE, warning=FALSE}
+
+# Construct Binary Logistic Targets for Threshold (1.0 point shift)
+model_df <- wide_combined_wave4_wave5 %>%
+  mutate(
+    y_pos_1 = if_else(delta_GAIA >= 1.0, 1, 0),
+    y_neg_1 = if_else(delta_GAIA <= -1.0, 1, 0),
+  )
+
+# Define Model Formulas
+formula_pos_1 <- y_pos_1 ~ LIT_AI_KNW_composite_w4 + woman_w4 + leeftijd_w4 + university_w4 + brutohh_f_w4 +
+                           dummy_job_seeker_oct2024_march2026_w4 + dummy_student_w4 + dummy_freelancer_w4 +
+                           val_privacy_w4 + val_user_friendly_w4 + val_polit_neutral_w4 + 
+                           val_choice_info_w4 + val_non_discrim_w4 + val_accessibility_w4 + 
+                           val_transparency_w4 + val_human_oversight_w4 +
+                           extraversion + agreeableness + conscientiousness + neuroticism + openness +
+                           trust_govt + trust_media + trust_science + left_right + anti_estab_composite_w4
+
+formula_neg_1 <- y_neg_1 ~ LIT_AI_KNW_composite_w4 + woman_w4 + leeftijd_w4 + university_w4 + brutohh_f_w4 +
+                           dummy_job_seeker_oct2024_march2026_w4 + dummy_student_w4 + dummy_freelancer_w4 +
+                           val_privacy_w4 + val_user_friendly_w4 + val_polit_neutral_w4 + 
+                           val_choice_info_w4 + val_non_discrim_w4 + val_accessibility_w4 + 
+                           val_transparency_w4 + val_human_oversight_w4 +
+                           extraversion + agreeableness + conscientiousness + neuroticism + openness +
+                           trust_govt + trust_media + trust_science + left_right + anti_estab_composite_w4
+
+# Fit Logistic Regression Models
+model_pos_1 <- glm(formula_pos_1, data = model_df, family = binomial(link = "logit"))
+summary(model_pos_1)
+model_neg_1 <- glm(formula_neg_1, data = model_df, family = binomial(link = "logit"))
+summary(model_neg_1)
+
+# Extract Odds Ratios and 95% Confidence Intervals
+or_pos_1 <- tidy(model_pos_1, exponentiate = TRUE, conf.int = TRUE)
+or_neg_1 <- tidy(model_neg_1, exponentiate = TRUE, conf.int = TRUE)
+
+print(or_pos_1, n = Inf)
+print(or_neg_1, n = Inf)
+
+# Get Model Fit Statistics and Analytic Sample Counts
+pR2(model_pos_1)["McFadden"]
+logLik(model_pos_1)
+AIC(model_pos_1)
+table(model_pos_1$y)
+
+pR2(model_neg_1)["McFadden"]
+logLik(model_neg_1)
+AIC(model_neg_1)
+table(model_neg_1$y)
+
+```
+
