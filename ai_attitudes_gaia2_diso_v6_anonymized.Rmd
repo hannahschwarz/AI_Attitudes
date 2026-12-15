@@ -43,8 +43,8 @@ data_wave4 <- haven::read_sav("")
 data_wave5 <- haven::read_sav("")
 
 # LISS data
-personality_wave17 <- haven::read_sav("")
-politics_values_wave18 <- haven::read_sav("")
+personality_wave17 <- haven::read_sav("LISS data/cp25q_EN_1.0p/cp25q_EN_1.0p.sav")
+politics_values_wave18 <- haven::read_sav("LISS data/cv26r_EN_1.0p/cv26r_EN_1.0p.sav")
 politics_values_wave18 <- politics_values_wave18 %>% 
   select(nomem_encr,cv26r013, cv26r021, cv26r025, cv26r101)
 ```
@@ -66,7 +66,7 @@ combined_gaia <- bind_rows(
   data_wave4_gaia %>% mutate(Wave = "Wave 4"),
   data_wave5_gaia %>% mutate(Wave = "Wave 5")
 ) %>%
-  select(nomem_encr, Wave, matches("^GAIA([1-9]|1[0-2])$", ignore.case = TRUE))
+  select(nomem_encr, Wave, matches("^GAIA[1-6]$", ignore.case = TRUE))
 
 # Assessing sample size, attrition, missing wave data
 # Extract unique IDs for each wave
@@ -87,8 +87,8 @@ gaia_trends <- combined_gaia %>%
     names_to = "Variable", 
     values_to = "Value"
   ) %>%
-  # Ensure variables follow natural numeric order (1-12)
-  mutate(Variable = factor(Variable, levels = paste0("GAIA", 1:12))) %>%
+  # Ensure variables follow natural numeric order (1-6)
+  mutate(Variable = factor(Variable, levels = paste0("GAIA", 1:6))) %>%
   group_by(Wave, Variable) %>%
   summarise(
     Mean_Value = mean(Value, na.rm = TRUE),
@@ -97,8 +97,8 @@ gaia_trends <- combined_gaia %>%
 
 # Reshape data into wide paired format per subject (ID column 'nomem_encr')
 p_vals <- bind_rows(
-  data_wave4_gaia %>% select(nomem_encr, matches("^GAIA([1-9]|1[0-2])$")) %>% mutate(Wave = "Wave4"),
-  data_wave5_gaia %>% select(nomem_encr, matches("^GAIA([1-9]|1[0-2])$")) %>% mutate(Wave = "Wave5")
+  data_wave4_gaia %>% select(nomem_encr, matches("^GAIA[1-6]$")) %>% mutate(Wave = "Wave4"),
+  data_wave5_gaia %>% select(nomem_encr, matches("^GAIA[1-6]$")) %>% mutate(Wave = "Wave5")
 ) %>%
   pivot_longer(cols = starts_with("GAIA"), names_to = "Variable", values_to = "Value") %>%
   pivot_wider(names_from = Wave, values_from = Value) %>%
@@ -107,7 +107,7 @@ p_vals <- bind_rows(
     p_val = t.test(Wave4, Wave5, paired = TRUE)$p.value,
     .groups = "drop"
   ) %>%
-  # Adjust for multiple comparisons across all 12 tests
+  # Adjust for multiple comparisons across all tests
   mutate(
     p_adj = p.adjust(p_val, method = "fdr"), 
     stars = case_when(
@@ -116,7 +116,7 @@ p_vals <- bind_rows(
       p_adj < 0.05  ~ "*",
       TRUE          ~ "ns"
     ),
-    Variable = factor(Variable, levels = paste0("GAIA", 1:12))
+    Variable = factor(Variable, levels = paste0("GAIA", 1:6))
   )
 
 # Merge Significance Stars into gaia_trends
@@ -277,7 +277,7 @@ wide_combined_wave4_wave5 <- combined_wave4_wave5 %>%
   select(
     nomem_encr, Wave, 
     geslacht, leeftijd, oplcat, brutohh_f, belbezig, dummy_job_seeker_oct2024_march2026,
-    matches("^GAIA(1[0-2]|[1-9])$"),
+    matches("^GAIA[1-6]$"),
     matches("^LIT_AI_KNW[1-6]$"),
     AEA1, AEA2, AEA3, AEA4, AEA5, AEA6, AEA7, 
     val_privacy         = ADSV1, 
@@ -294,7 +294,7 @@ wide_combined_wave4_wave5 <- combined_wave4_wave5 %>%
     id_cols     = nomem_encr,
     names_from  = Wave,
     values_from = c(geslacht, leeftijd, oplcat, brutohh_f, belbezig, dummy_job_seeker_oct2024_march2026,     
-                    matches("^GAIA(1[0-2]|[1-9])$"), 
+                    matches("^GAIA[1-6]$"), 
                     matches("^LIT_AI_KNW[1-6]$"),
                     matches("^AEA[1-7]$"),
                     starts_with("val_")),
@@ -303,18 +303,22 @@ wide_combined_wave4_wave5 <- combined_wave4_wave5 %>%
   # Compute Composite Scores, Education/Employment Dummies, and Delta Scores
   mutate(
     # GAIA Composites (Wave 4 & 5)
-    GAIA_avg_w4 = rowMeans(pick(matches("^GAIA(1[0-2]|[1-9])_w4$")), na.rm = TRUE),
-    GAIA_avg_w5 = rowMeans(pick(matches("^GAIA(1[0-2]|[1-9])_w5$")), na.rm = TRUE),
+GAIA_avg_w4 = rowMeans(pick(matches("^GAIA[1-6]_w4$")), na.rm = FALSE),
+GAIA_avg_w5 = rowMeans(pick(matches("^GAIA[1-6]_w5$")), na.rm = FALSE),
     
     # Anti-establishment Attitudes Composite (Wave 4)
     anti_estab_composite_w4 = rowMeans(pick(AEA1_w4, AEA2_w4, AEA3_w4, AEA4_w4, AEA5_w4, AEA6_w4, AEA7_w4), na.rm = FALSE),
     
     # AI Knowledge Composites (Wave 4 & 5)
-    LIT_AI_KNW_composite_w4 = rowMeans(pick(matches("^LIT_AI_KNW[1-6]_w4$")), na.rm = TRUE),
-    LIT_AI_KNW_composite_w5 = rowMeans(pick(matches("^LIT_AI_KNW[1-6]_w5$")), na.rm = TRUE),
+    LIT_AI_KNW_composite_w4 = rowMeans(pick(matches("^LIT_AI_KNW[1-6]_w4$")), na.rm = FALSE),
+    LIT_AI_KNW_composite_w5 = rowMeans(pick(matches("^LIT_AI_KNW[1-6]_w5$")), na.rm = FALSE),
     
     # Education Dummy (Wave 4)
-    university_w4   = if_else(oplcat_w4 %in% c(5, 6), 1, 0),
+    university_w4 = case_when(
+    oplcat_w4 %in% c(5, 6)          ~ 1,
+    oplcat_w4 %in% c(1, 2, 3, 4)    ~ 0,
+    TRUE                            ~ NA_real_  # catches 9 ("Onbekend") and existing NAs
+    ),
     
     # Woman Dummy (Wave 4)
     woman_w4 = if_else(geslacht_w4 == 2, 1, 0),
@@ -523,7 +527,8 @@ sem_latent_ldv_syntax <- '
   NEU =~ cp25q023 + cp25q033 + cp25q043 + cp25q048 + cp25q053 + cp25q058 + 
             cp25q063 + cp25q068 + cp25q028_r + cp25q038_r
 
-  OPE =~ cp25q024 + cp25q034 + cp25q044 + cp25q054 + cp25q059 + cp25q064 +     cp25q069 + cp25q029_r + cp25q039_r + cp25q049_r
+  OPE =~ cp25q024 + cp25q034 + cp25q044 + cp25q054 + cp25q059 + cp25q064 +  
+           cp25q069 + cp25q029_r + cp25q039_r + cp25q049_r
 
   # =========================================================================
   #  AUTOCORRELATED UNIQUE ERRORS (INDICATOR RESIDUAL COVARIANCES ACROSS WAVES)
@@ -583,7 +588,7 @@ mis <- miPowerFit(
   cor     = 0.10    # delta3: residual & factor correlations
 )
 
-# inspect misspecifications, i.e. column decision.pow "EPC:NM" or "NM"
+# inspect misspecifications, i.e. column decision.pow "EPC:M" or "M"
 mis_filtered <- mis %>% 
   filter(if_all(12, ~ . %in% c("M", "EPC:M")))
 
